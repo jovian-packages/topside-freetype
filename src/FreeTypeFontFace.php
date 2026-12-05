@@ -2,27 +2,34 @@
 
 namespace Jovian\Typography\FreeType;
 
+use FT_Bitmap;
 use FT_Face;
-use FT_Outline_Funcs;
-use FT_Vector;
+use FT_GlyphSlot;
+use FT_Library;
+use Surface\Contracts\NutsAndBolts\FillRule;
+use Surface\Contracts\Typography\MaskDepth;
 use Surface\Contracts\Typography\FontFace;
-use Surface\Contracts\Typography\FontMetrics;
-use Surface\Contracts\Typography\FontSource;
 use Surface\Contracts\Typography\TypographyException;
-use Surface\NutsAndBolts\Path;
+use Surface\NutsAndBolts\FaceMetrics;
+use Surface\NutsAndBolts\FontSource;
+use Surface\NutsAndBolts\GlyphMask;
+use Surface\NutsAndBolts\OutlineMemory;
 
 /**
- * A face FreeType opened: what FreeType reads from the file, as FreeType reads it. Metrics are the
- * face's ascender, descender and height; glyphs come from the character map FreeType selected;
- * advances and outlines are loaded unscaled (FT_LOAD_NO_SCALE), so they are in font units. FreeType
- * reads TrueType and CFF outlines: a CFF glyph's curves are cubic.
+ * A face FreeType opened, in a library of its own: what FreeType reads from the file, as FreeType reads it. Metrics
+ * are the face's ascender, descender and height. A face with outlines is sized at its units per em in pixels, so an
+ * outline loaded unhinted lies in 26.6 font units, unrounded at any coordinates; a face with fixed sizes gives each
+ * glyph's pixels at one of its strikes, converted to a byte a pixel. What it lends lies where FreeType keeps it, in the
+ * glyph slot or the converted bitmap, until the face is next asked for a glyph. Closed when nothing holds it.
  */
 final class FreeTypeFontFace implements FontFace
 {
-    private bool $released = false;
+    /** The bitmap FT_Bitmap_Convert last wrote, lent until the next glyph. */
+    private ?FT_Bitmap $converted = null;
 
     public function __construct(
         private readonly FontSource $source,
+        private readonly FT_Library $library,
         private readonly FT_Face $face,
     ) {}
 
@@ -33,113 +40,138 @@ final class FreeTypeFontFace implements FontFace
 
     public function unitsPerEm(): int
     {
-        return $this->open()->units_per_EM;
+        return $this->face->units_per_EM;
     }
 
     public function glyphCount(): int
     {
-        return $this->open()->num_glyphs;
+        return $this->face->num_glyphs;
     }
 
-    public function metrics(float $size): FontMetrics
+    public function metrics(float $size): FaceMetrics
     {
-        $face = $this->open();
-        $scale = $size / $face->units_per_EM;
+        $scale = $size / $this->face->units_per_EM;
 
         // height is FreeType's baseline-to-baseline distance: ascender - descender + line gap
-        return new FontMetrics(
-            $face->ascender * $scale,
-            -$face->descender * $scale,
-            ($face->height - $face->ascender + $face->descender) * $scale,
+        return new FaceMetrics(
+            $this->face->ascender * $scale,
+            -$this->face->descender * $scale,
+            ($this->face->height - $this->face->ascender + $this->face->descender) * $scale,
         );
     }
 
-    public function glyph(int $codepoint): int
+    /** The y_ppem of each strike, in pixels, for a face FreeType does not scale. */
+    public function sizes(): array
     {
-        return FT_Get_Char_Index($this->open(), $codepoint);
-    }
-
-    /** @throws TypographyException When FreeType cannot load the glyph. */
-    public function advance(int $glyph): int
-    {
-        $face = $this->open();
-        if ($glyph < 0 || $glyph >= $face->num_glyphs) {
-            return 0;
+        if ($this->outlines()) {
+            return [];
         }
 
-        return $this->load($face, $glyph)->advance->x;
+        return array_map(static fn (\FT_Bitmap_Size $strike): float => $strike->y_ppem / 64, $this->face->available_sizes);
     }
 
-    public function outline(int $glyph): Path
+    public function outlines(): bool
     {
-        $face = $this->open();
-        $path = new Path();
-        if ($glyph < 0 || $glyph >= $face->num_glyphs) {
-            throw new TypographyException("{$this->source->key()} has {$face->num_glyphs} glyphs; there is no glyph {$glyph}.");
+        return ($this->face->face_flags & FT_FACE_FLAG_SCALABLE) !== 0;
+    }
+
+    /**
+     * FreeType's FT_Outline for the glyph, loaded unhinted and without its bitmap: points are FT_Vector, two FT_Pos,
+     * a C long each, the size of a PHP int on every platform ext-freetype builds for; tags are a byte a point, read
+     * through FT_CURVE_TAG's mask of 3; contour ends are two bytes each. FT_OUTLINE_EVEN_ODD_FILL says the fill rule.
+     *
+     * @throws TypographyException When FreeType cannot load the glyph.
+     */
+    public function outline(int $glyph): ?OutlineMemory
+    {
+        if (! $this->outlines()) {
+            return null;
         }
-        $slot = $this->load($face, $glyph);
+        $outline = $this->load($glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP)->outline;
 
-        $open = false;
-        $funcs = new FT_Outline_Funcs();
-        $funcs->move_to = function (FT_Vector $to) use ($path, &$open): int {
-            if ($open) {
-                $path->close();
-            }
-            $path->moveTo($to->x, $to->y);
-            $open = true;
+        return new OutlineMemory(
+            $outline->n_points,
+            $outline->n_contours,
+            $outline->points,
+            2 * PHP_INT_SIZE,
+            PHP_INT_SIZE,
+            $outline->tags,
+            3,
+            FT_CURVE_TAG_ON,
+            FT_CURVE_TAG_CONIC,
+            FT_CURVE_TAG_CUBIC,
+            $outline->contours,
+            2,
+            $this->face->units_per_EM * 64,
+            ($outline->flags & FT_OUTLINE_EVEN_ODD_FILL) !== 0 ? FillRule::EVEN_ODD : FillRule::NON_ZERO,
+            $this,
+        );
+    }
 
-            return 0;
-        };
-        $funcs->line_to = function (FT_Vector $to) use ($path): int {
-            $path->lineTo($to->x, $to->y);
-
-            return 0;
-        };
-        $funcs->conic_to = function (FT_Vector $control, FT_Vector $to) use ($path): int {
-            $path->quadTo($control->x, $control->y, $to->x, $to->y);
-
-            return 0;
-        };
-        $funcs->cubic_to = function (FT_Vector $first, FT_Vector $second, FT_Vector $to) use ($path): int {
-            $path->cubicTo($first->x, $first->y, $second->x, $second->y, $to->x, $to->y);
-
-            return 0;
-        };
-        $error = FT_Outline_Decompose($slot->outline, $funcs, null);
+    /**
+     * The glyph's pixels at the strike whose y_ppem is the size, as FT_Bitmap_Convert gives them a byte each with the
+     * font's own values; num_grays less one is full coverage.
+     *
+     * @throws TypographyException When the size is not one of sizes(), or FreeType cannot select it, load the glyph or
+     *                             convert its bitmap.
+     */
+    public function mask(int $glyph, float $size): ?GlyphMask
+    {
+        $strike = array_search($size, $this->sizes(), true);
+        if ($strike === false) {
+            throw new TypographyException($this->outlines()
+                ? "The face {$this->source->key()} scales its outlines; it has no pixel sizes."
+                : "The face {$this->source->key()} has the sizes ".implode(', ', $this->sizes()).", not {$size}.");
+        }
+        $this->lend();
+        $error = FT_Select_Size($this->face, $strike);
         if ($error !== 0) {
-            throw new TypographyException("FreeType cannot walk glyph {$glyph} of {$this->source->key()}: error {$error}.");
+            throw new TypographyException("FreeType cannot select the size {$size} of {$this->source->key()}: error {$error}.");
         }
-        if ($open) {
-            $path->close();
+        $slot = $this->load($glyph, FT_LOAD_DEFAULT);
+        if ($slot->bitmap->width === 0 || $slot->bitmap->rows === 0) {
+            return null;
         }
+        FT_Bitmap_Init($target);
+        $error = FT_Bitmap_Convert($this->library, $slot->bitmap, $target, 1);
+        if ($error !== 0) {
+            FT_Bitmap_Done($this->library, $target);
+            throw new TypographyException("FreeType cannot convert glyph {$glyph} of {$this->source->key()}: error {$error}.");
+        }
+        $this->converted = $target;
 
-        return $path;
+        return new GlyphMask(
+            $target->buffer, $target->width, $target->rows, $target->pitch,
+            $slot->bitmap_left, -$slot->bitmap_top, MaskDepth::ONE_BYTE, $target->num_grays - 1, $this,
+        );
     }
 
-    /** Its driver closed it. */
-    public function release(): void
+    /** Its library done, and with it the face and anything still lent. */
+    public function __destruct()
     {
-        $this->released = true;
+        $this->lend();
+        FT_Done_FreeType($this->library);
     }
 
-    /** @throws TypographyException When its driver released it. */
-    private function open(): FT_Face
+    /** The bitmap lent by the last mask(), given back to FreeType: the face is asked for another glyph. */
+    private function lend(): void
     {
-        if ($this->released) {
-            throw new TypographyException("{$this->source->key()} was released; open it again through its driver.");
+        if (! is_null($this->converted)) {
+            $converted = $this->converted;
+            $this->converted = null;
+            FT_Bitmap_Done($this->library, $converted);
         }
-
-        return $this->face;
     }
 
     /** @throws TypographyException When FreeType cannot load the glyph. */
-    private function load(FT_Face $face, int $glyph): \FT_GlyphSlot
+    private function load(int $glyph, int $flags): FT_GlyphSlot
     {
-        $error = FT_Load_Glyph($face, $glyph, FT_LOAD_NO_SCALE);
+        $this->lend();
+        $error = FT_Load_Glyph($this->face, $glyph, $flags);
         if ($error !== 0) {
             throw new TypographyException("FreeType cannot load glyph {$glyph} of {$this->source->key()}: error {$error}.");
         }
 
-        return $face->glyph;
+        return $this->face->glyph;
     }
 }

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 use Jovian\Typography\FreeType\FreeTypeFontFaceDriver;
 use Jovian\Typography\FreeType\Tests\Fixtures\TinyFont;
-use Surface\Contracts\Typography\FontSource;
+use Surface\NutsAndBolts\FontSource;
 use Surface\Contracts\Typography\TypographyException;
 
 /*
@@ -16,10 +16,6 @@ use Surface\Contracts\Typography\TypographyException;
 beforeEach(function (): void {
     $this->directory = fontDirectory();
     $this->driver = new FreeTypeFontFaceDriver();
-});
-
-afterEach(function (): void {
-    $this->driver->release();
 });
 
 /**
@@ -46,8 +42,8 @@ it('draws the outline at the source\'s coordinates, each given to its own axis, 
     $path = variableSquareFont()->write("{$this->directory}/variable.ttf");
     $face = $this->driver->face(new FontSource($path, 0, $variations));
 
-    expect(array_slice($face->outline(1)->ops()[0], 1))->toBe($start);
-})->with([
+    expect(array_slice(pointAt($face->outline(1), 0, 1000), 0, 2))->toBe($start);
+})->skip(! function_exists('posi_mem_read'), 'needs ext-posi to read an outline\'s memory')->with([
     'no coordinates: the default' => [[], [100.0, 0.0]],
     'wght 650: half of +10' => [['wght' => 650], [105.0, 0.0]],
     'wght 900: all of +10' => [['wght' => 900], [110.0, 0.0]],
@@ -56,19 +52,6 @@ it('draws the outline at the source\'s coordinates, each given to its own axis, 
     'wdth alone: wght stays at 400' => [['wdth' => 200], [100.0, 20.0]],
     'wght and wdth, sorted the other way round in the source' => [['wght' => 900, 'wdth' => 150], [110.0, 10.0]],
     'an axis the font lacks is not passed' => [['XOPQ' => 50, 'wght' => 900], [110.0, 0.0]],
-]);
-
-it('draws the advance at the source\'s coordinates through HVAR', function (array $variations, int $advance): void {
-    $font = variableSquareFont();
-    // one region, the wght maximum; one row a glyph: glyph 1 is 100 wider there
-    $font->hvar = TinyFont::hvarTable(TinyFont::store([[[0, 1, 1], [0, 0, 0]]], [['regions' => [0], 'words' => 1, 'rows' => [[0], [100]]]]));
-    $face = $this->driver->face(new FontSource($font->write("{$this->directory}/variable.ttf"), 0, $variations));
-
-    expect($face->advance(1))->toBe($advance);
-})->with([
-    'the default' => [[], 600],
-    'wght 650' => [['wght' => 650], 650],
-    'wght 900' => [['wght' => 900], 700],
 ]);
 
 it('draws the ascender at the source\'s coordinates through MVAR, on whichever metrics the face uses', function (bool $typo, array $variations, float $ascent): void {
@@ -92,11 +75,11 @@ it('keeps two instances of one file apart, each its own face', function (): void
     $light = $this->driver->face(new FontSource($path, 0, ['wght' => 250]));
     $default = $this->driver->face(new FontSource($path));
 
-    expect($heavy->outline(1)->ops()[0][1])->toEqual(110.0)
-        ->and($light->outline(1)->ops()[0][1])->toEqual(80.0)
-        ->and($default->outline(1)->ops()[0][1])->toEqual(100.0)
+    expect(pointAt($heavy->outline(1), 0, 1000)[0])->toEqual(110.0)
+        ->and(pointAt($light->outline(1), 0, 1000)[0])->toEqual(80.0)
+        ->and(pointAt($default->outline(1), 0, 1000)[0])->toEqual(100.0)
         ->and($this->driver->face(new FontSource($path, 0, ['wght' => 900])))->toBe($heavy);
-});
+})->skip(! function_exists('posi_mem_read'), 'needs ext-posi to read an outline\'s memory');
 
 it('throws a TypographyException when FreeType cannot draw a source at its coordinates', function (): void {
     $path = variableSquareFont()->write("{$this->directory}/damaged.ttf");
@@ -124,6 +107,5 @@ it('draws a font that does not vary as it is, whatever coordinates its source na
     $font->simple(600, [[[100, 0, true], [300, 0, true], [300, 200, true], [100, 200, true]]]);
     $face = $this->driver->face(new FontSource($font->write("{$this->directory}/static.ttf"), 0, ['wght' => 900]));
 
-    expect($face->outline(1)->ops()[0])->toEqual(['M', 100.0, 0.0])
-        ->and($face->advance(1))->toBe(600);
-});
+    expect(pointAt($face->outline(1), 0, 1000))->toEqual([100.0, 0.0, 'on']);
+})->skip(! function_exists('posi_mem_read'), 'needs ext-posi to read an outline\'s memory');

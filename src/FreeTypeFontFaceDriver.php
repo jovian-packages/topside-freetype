@@ -2,76 +2,78 @@
 
 namespace Jovian\Typography\FreeType;
 
+use FT_Face;
 use FT_Library;
 use Surface\Contracts\Typography\FontFace;
-use Surface\Contracts\Typography\FontSource;
 use Surface\Contracts\Typography\TypographyException;
+use Surface\NutsAndBolts\FontSource;
 use Surface\Typography\Faces\FontFaceDriver;
+use WeakReference;
 
-/** 'freetype': faces FreeType opens, through ext-freetype. One FT_Library a driver, made on first use. */
+/**
+ * 'freetype': faces FreeType opens, through ext-freetype. Each face is opened in an FT_Library of its own, done when
+ * nothing holds the face; while something does, the same source answers the same face.
+ */
 class FreeTypeFontFaceDriver extends FontFaceDriver
 {
-    private ?FT_Library $library = null;
-
-    /** @var array<string, FreeTypeFontFace> */
+    /** @var array<string, WeakReference<FreeTypeFontFace>> */
     private array $faces = [];
-
-    /** @var array<string, \FT_Face> */
-    private array $handles = [];
 
     public function driver(): string
     {
         return 'freetype';
     }
 
-    /** @throws TypographyException When FreeType cannot start, or cannot open the source as a font. */
+    /**
+     * @throws TypographyException When FreeType cannot start, cannot open the source as a font, finds neither outlines
+     *                             nor fixed sizes in it, or cannot set its coordinates or its size.
+     */
     public function face(FontSource $source): FontFace
     {
         $key = $source->key();
-        if (isset($this->faces[$key])) {
-            return $this->faces[$key];
+        $held = isset($this->faces[$key]) ? $this->faces[$key]->get() : null;
+        if (! is_null($held)) {
+            return $held;
         }
-        if ($this->library === null) {
-            $error = FT_Init_FreeType($library);
-            if ($error !== 0 || $library === null) {
-                throw new TypographyException("FreeType cannot start: error {$error}.");
-            }
-            $this->library = $library;
+        $this->faces = array_filter($this->faces, static fn (WeakReference $face): bool => ! is_null($face->get()));
+
+        $error = FT_Init_FreeType($library);
+        if ($error !== 0 || is_null($library)) {
+            throw new TypographyException("FreeType cannot start: error {$error}.");
         }
-        $error = FT_New_Face($this->library, $source->path, $source->index, $face);
-        if ($error !== 0 || $face === null) {
+        $error = FT_New_Face($library, $source->path, $source->index, $face);
+        if ($error !== 0 || is_null($face)) {
+            FT_Done_FreeType($library);
             throw new TypographyException("FreeType cannot open {$key} as a font: error {$error}.");
         }
         try {
-            $this->instance($face, $source);
+            $this->instance($library, $face, $source);
+            $this->size($face, $source);
         } catch (TypographyException $refused) {
-            FT_Done_Face($face);
+            FT_Done_FreeType($library);
 
             throw $refused;
         }
-        $this->handles[$key] = $face;
+        $opened = new FreeTypeFontFace($source, $library, $face);
+        $this->faces[$key] = WeakReference::create($opened);
 
-        return $this->faces[$key] = new FreeTypeFontFace($source, $face);
+        return $opened;
     }
 
     /**
-     * Sets the instance a source names as the face's design coordinates, once: each source is its own
-     * FT_Face. Every axis of the font gets a value, in the font's axis order: the source's, or the
-     * axis's default. An axis the font lacks is not passed; FreeType clamps a value to its axis. A
-     * font that does not vary is drawn as it is, as the other drivers draw it.
+     * Sets the instance a source names as the face's design coordinates, once: each source is its own FT_Face. Every
+     * axis of the font gets a value, in the font's axis order: the source's, or the axis's default. An axis the font
+     * lacks is not passed; FreeType clamps a value to its axis. A font that does not vary is drawn as it is.
      *
      * @throws TypographyException When FreeType cannot read the axes of a variable font, or set them.
      */
-    private function instance(\FT_Face $face, FontSource $source): void
+    private function instance(FT_Library $library, FT_Face $face, FontSource $source): void
     {
         if ($source->variations === [] || ($face->face_flags & FT_FACE_FLAG_MULTIPLE_MASTERS) === 0) {
             return;
         }
-        if (! function_exists('FT_Get_MM_Var')) {
-            throw new TypographyException("{$source->key()} is a variable font, and this ext-freetype build has no FT_Get_MM_Var: build ext-freetype from its current source.");
-        }
         $error = FT_Get_MM_Var($face, $master);
-        if ($error !== 0 || $master === null) {
+        if ($error !== 0 || is_null($master)) {
             throw new TypographyException("FreeType cannot read the axes of {$source->key()}: error {$error}.");
         }
         $coordinates = [];
@@ -81,7 +83,7 @@ class FreeTypeFontFaceDriver extends FontFaceDriver
                 ? (int) round($source->variations[$tag] * 65536)
                 : $axis->def;
         }
-        FT_Done_MM_Var($this->library, $master);
+        FT_Done_MM_Var($library, $master);
 
         $error = FT_Set_Var_Design_Coordinates($face, count($coordinates), $coordinates);
         if ($error !== 0) {
@@ -89,16 +91,24 @@ class FreeTypeFontFaceDriver extends FontFaceDriver
         }
     }
 
-    public function release(): void
+    /**
+     * A face with outlines sized at its units per em in pixels, which FreeType gives for unrounded font units; a face
+     * with fixed sizes is sized at a strike each time a mask is asked for.
+     *
+     * @throws TypographyException When the face has neither, or FreeType cannot size it.
+     */
+    private function size(FT_Face $face, FontSource $source): void
     {
-        foreach ($this->faces as $key => $face) {
-            $face->release();
-            FT_Done_Face($this->handles[$key]);
+        if (($face->face_flags & FT_FACE_FLAG_SCALABLE) === 0) {
+            if ($face->num_fixed_sizes === 0) {
+                throw new TypographyException("{$source->key()} has neither outlines nor fixed sizes for FreeType to read.");
+            }
+
+            return;
         }
-        $this->faces = $this->handles = [];
-        if ($this->library !== null) {
-            FT_Done_FreeType($this->library);
-            $this->library = null;
+        $error = FT_Set_Pixel_Sizes($face, 0, $face->units_per_EM);
+        if ($error !== 0) {
+            throw new TypographyException("FreeType cannot size {$source->key()} at its units per em: error {$error}.");
         }
     }
 }

@@ -28,6 +28,17 @@ jobs:
           tools: composer
           coverage: none
 
+      - name: Build ext-posi
+        # Test-only: the suite reads the memory a face lends with ext-posi. The package does not use it.
+        run: |
+          git clone --depth 1 https://github.com/php-io-extensions/posi.git ../ext-posi
+          cd ../ext-posi
+          phpize
+          ./configure --enable-posi
+          make -j"$(nproc)"
+          echo "extension=$PWD/modules/posi.so" | sudo tee "$(php -r 'echo PHP_CONFIG_FILE_SCAN_DIR;')/99-posi.ini"
+          php --ri posi
+
       - name: Build ext-freetype
         run: |
           sudo apt-get update

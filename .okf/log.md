@@ -1,5 +1,11 @@
 # Log
 
+## 2026-12-04
+
+* **The face over memory**, to topside's typography contracts. `outline()` answers an `OutlineMemory` over the glyph slot's `FT_Outline`, loaded unhinted at `units_per_EM` pixels, so its unit is `units_per_EM × 64`; no closure, no `Path`. `mask()` answers a bitmap face's pixels at one of its strikes, by address over `FT_Bitmap_Convert`'s copy, with `num_grays - 1` as full coverage; `sizes()` and `outlines()` are new. Both are lent until the face's next glyph. `glyph()` and `advance()` are gone: a run's glyphs and advances are the shaper's. [face](architecture/face.md)
+* **A face closes when nothing holds it**, in an `FT_Library` of its own. The driver keeps a `WeakReference` a source; its `release()` is gone. A file with neither outlines nor fixed sizes is refused when it opens. [face](architecture/face.md)
+* **Tests** read what a face lends with ext-posi, a test-only `require-dev` as in venusian-opengl: chosen points, contour ends and mask bytes, copied out by address. `TinyFont::strike()` writes a 1-bit bitmap-only font. 26 passed on Homebrew PHP 8.4 NTS and ZTS, FreeType 2.15.0, each piece of the face broken once first. [testing](runbooks/testing.md)
+
 ## 2026-11-17
 
 * Created the bundle. README and SECURITY.md in the house style; `.github/workflows/tests.yml`. The suite runs in a workbench, never the repo root: `composer.dev.json` and the repo's own `vendor/` are gone. [testing](runbooks/testing.md)

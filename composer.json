@@ -1,6 +1,6 @@
 {
     "name": "jovian/venusian-freetype",
-    "description": "FreeType font face driver for Venusian Topside: metrics, character maps, advances and TrueType and CFF outlines read by FreeType through ext-freetype.",
+    "description": "FreeType font face driver for Venusian Topside: metrics, TrueType and CFF outlines and bitmap faces' pixels read by FreeType through ext-freetype, handed over by address.",
     "version": "0.11.0",
     "type": "library",
     "keywords": [
@@ -28,7 +28,11 @@
         "venusian/topside": "^0.11.5"
     },
     "require-dev": {
+        "ext-posi": "*",
         "pestphp/pest": "^4"
+    },
+    "suggest": {
+        "ext-posi": "Only for the test suite: it reads the outlines and masks a face lends by address. The package itself does not use it."
     },
     "autoload": {
         "psr-4": {

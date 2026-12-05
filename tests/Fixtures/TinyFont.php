@@ -250,6 +250,45 @@ final class TinyFont
         return $path;
     }
 
+    /**
+     * A font of bitmaps only: 1000 units an em, no outlines, glyph 1 mapped from 'A' and drawn in one strike of $ppem
+     * pixels to the em, 1 bit a pixel, in EBLC and EBDT image format 1. Each row is up to 8 pixels, '#' on and '.'
+     * off; the glyph's top row sits as many pixels above the baseline as there are rows.
+     *
+     * @param  list<string>  $rows
+     */
+    public static function strike(string $path, int $ppem, array $rows): string
+    {
+        $height = count($rows);
+        $width = max(array_map('strlen', $rows));
+        $image = '';
+        foreach ($rows as $row) {
+            $image .= chr(bindec(str_pad(strtr($row, '#.', '10'), 8, '0')));
+        }
+        $line = pack('c10x2', $height, 0, $width, 1, 0, 0, 0, 0, $width, 0);
+        $size = pack('N4', 56, 24, 1, 0).$line.$line.pack('n2C3c', 1, 1, $ppem, $ppem, 1, 1);
+        $tables = [
+            'head' => pack('N4n2', 0x00010000, 0, 0, 0x5F0F3CF5, 0, 1000).str_repeat("\0", 16).pack('n9', 0, 0, 1000, 1000, 0, 8, 2, 1, 0),
+            'hhea' => pack('Nn3', 0x00010000, 800, -200 & 0xFFFF, 0).str_repeat("\0", 24).pack('n', 2),
+            'maxp' => pack('Nn', 0x00005000, 2),
+            'hmtx' => pack('n4', 1000, 0, 1000, 0),
+            'cmap' => pack('n4N', 0, 1, 3, 10, 12).pack('n2N6', 12, 0, 28, 0, 1, 0x41, 0x41, 1),
+            // one size; its array of one subtable for glyph 1; that subtable, format 1, the image at EBDT's byte 4
+            'EBLC' => pack('N2', 0x00020000, 1).$size.pack('n2N', 1, 1, 8).pack('n2N3', 1, 1, 4, 0, 5 + strlen($image)),
+            // glyph 1 in image format 1: small metrics (height, width, bearing 0 and height, advance), a byte a row
+            'EBDT' => pack('N', 0x00020000).pack('C2c2C', $height, $width, 0, $height, $width).$image,
+        ];
+        $directory = $body = '';
+        $at = 12 + 16 * count($tables);
+        foreach ($tables as $tag => $table) {
+            $directory .= $tag.pack('N3', 0, $at + strlen($body), strlen($table));
+            $body .= $table.str_repeat("\0", (4 - strlen($table) % 4) % 4);
+        }
+        file_put_contents($path, pack('Nn4', 0x00010000, count($tables), 0, 0, 0).$directory.$body);
+
+        return $path;
+    }
+
     /** A collection of faces, in order. */
     public static function collection(string $path, self ...$faces): string
     {

@@ -4,21 +4,19 @@ declare(strict_types=1);
 
 use Jovian\Typography\FreeType\FreeTypeFontFaceDriver;
 use Jovian\Typography\FreeType\Tests\Fixtures\TinyFont;
-use Surface\Contracts\Typography\FontSource;
+use Surface\Contracts\NutsAndBolts\FillRule;
+use Surface\Contracts\Typography\MaskDepth;
 use Surface\Contracts\Typography\TypographyException;
+use Surface\NutsAndBolts\FontSource;
 
 /*
  * The FreeType face: each test writes a font holding known values and checks the face answers
- * exactly those, as FreeType reads them.
+ * exactly those, as FreeType reads them, where FreeType keeps them.
  */
 
 beforeEach(function (): void {
     $this->directory = fontDirectory();
     $this->driver = new FreeTypeFontFaceDriver();
-});
-
-afterEach(function (): void {
-    $this->driver->release();
 });
 
 it('reads the em and the glyph count, and scales the ascender, descender and line gap to a size', function (): void {
@@ -37,41 +35,34 @@ it('reads the em and the glyph count, and scales the ascender, descender and lin
         ->and([$typoMetrics->ascent, $typoMetrics->descent, $typoMetrics->lineGap])->toEqualWithDelta([14.0, 6.0, 1.0], 1e-9);
 });
 
-it('maps a codepoint to its glyph, and one the face lacks to glyph 0', function (): void {
-    $font = new TinyFont();
-    $a = $font->simple(500, []);
-    $b = $font->simple(500, []);
-    $font->map(0x41, $b)->map(0x4E2D, $a);
-    $face = $this->driver->face(new FontSource($font->write("{$this->directory}/face.ttf")));
+it('says a face of outlines has outlines and no sizes', function (): void {
+    $face = $this->driver->face(new FontSource((new TinyFont())->write("{$this->directory}/face.ttf")));
 
-    expect([$face->glyph(0x41), $face->glyph(0x4E2D), $face->glyph(0x42)])->toBe([$b, $a, 0]);
+    expect($face->outlines())->toBeTrue()
+        ->and($face->sizes())->toBe([]);
 });
 
-it('gives each glyph its advance in font units, and a glyph the face does not have none', function (): void {
+it('lends a TrueType outline where FreeType keeps it, in 26.6 units of the em, quadratic, by the non-zero rule', function (): void {
     $font = new TinyFont();
-    $wide = $font->simple(600, [[[0, 0, true], [0, 700, true], [500, 700, true]]]);
-    $narrow = $font->simple(250, []);
-    $face = $this->driver->face(new FontSource($font->write("{$this->directory}/face.ttf")));
-
-    expect([$face->advance($wide), $face->advance($narrow), $face->advance(3), $face->advance(-1)])->toBe([600, 250, 0, 0]);
-});
-
-it('walks a TrueType outline in font units: lines, quadratic curves, each contour closed', function (): void {
-    $font = new TinyFont();
+    $font->unitsPerEm = 2048;
     $square = $font->simple(600, [[[0, 0, true], [0, 700, true], [500, 700, true], [500, 0, true]]]);
     $two = $font->simple(400, [[[0, 0, true], [200, 400, false], [400, 0, true]], [[100, 100, true], [150, 150, true], [200, 100, true]]]);
     $face = $this->driver->face(new FontSource($font->write("{$this->directory}/face.ttf")));
 
-    expect($face->outline($square)->ops())->toBe([['M', 0.0, 0.0], ['L', 0.0, 700.0], ['L', 500.0, 700.0], ['L', 500.0, 0.0], ['L', 0.0, 0.0], ['Z']])
-        ->and($face->outline($two)->ops())->toBe([
-            ['M', 0.0, 0.0], ['Q', 200.0, 400.0, 400.0, 0.0], ['L', 0.0, 0.0], ['Z'],
-            ['M', 100.0, 100.0], ['L', 150.0, 150.0], ['L', 200.0, 100.0], ['L', 100.0, 100.0], ['Z'],
-        ])
-        ->and($face->outline(0)->isEmpty())->toBeTrue()
-        ->and(fn () => $face->outline(3))->toThrow(TypographyException::class, 'there is no glyph 3');
-});
+    $outline = $face->outline($square);
+    expect([$outline->points, $outline->contours, $outline->unit, $outline->rule])->toBe([4, 1, 2048 * 64, FillRule::NON_ZERO])
+        ->and($outline->owner)->toBe($face)
+        ->and([pointAt($outline, 0, 2048), pointAt($outline, 2, 2048), endAt($outline, 0)])->toBe([[0.0, 0.0, 'on'], [500.0, 700.0, 'on'], 3]);
 
-it('walks a CFF outline as cubic curves', function (): void {
+    $outline = $face->outline($two);
+    expect([$outline->points, $outline->contours])->toBe([6, 2])
+        ->and([pointAt($outline, 1, 2048), pointAt($outline, 2, 2048), pointAt($outline, 4, 2048)])
+        ->toBe([[200.0, 400.0, 'quadratic'], [400.0, 0.0, 'on'], [150.0, 150.0, 'on']])
+        ->and([endAt($outline, 0), endAt($outline, 1)])->toBe([2, 5])
+        ->and($face->outline(0)->points)->toBe(0);
+})->skip(! function_exists('posi_mem_read'), 'needs ext-posi to read an outline\'s memory');
+
+it('lends a CFF outline as cubic curves', function (): void {
     $font = new TinyFont();
     $font->simple(500, []);
     // glyph 1: 0 0 rmoveto, 100 0 0 100 -100 0 rrcurveto, endchar
@@ -79,7 +70,62 @@ it('walks a CFF outline as cubic curves', function (): void {
     $font->cffTable = TinyFont::cffTableOf(["\x0E", "\x8B\x8B\x15\xEF\x8B\x8B\xEF\x27\x8B\x08\x0E"]);
     $face = $this->driver->face(new FontSource($font->write("{$this->directory}/face.otf")));
 
-    expect($face->outline(1)->ops())->toBe([['M', 0.0, 0.0], ['C', 100.0, 0.0, 100.0, 100.0, 0.0, 100.0], ['L', 0.0, 0.0], ['Z']]);
+    $outline = $face->outline(1);
+    expect([$outline->points, $outline->contours, endAt($outline, 0)])->toBe([4, 1, 3])
+        ->and([pointAt($outline, 0, 1000), pointAt($outline, 1, 1000), pointAt($outline, 2, 1000), pointAt($outline, 3, 1000)])
+        ->toBe([[0.0, 0.0, 'on'], [100.0, 0.0, 'cubic'], [100.0, 100.0, 'cubic'], [0.0, 100.0, 'on']]);
+})->skip(! function_exists('posi_mem_read'), 'needs ext-posi to read an outline\'s memory');
+
+it('lends each glyph in turn where FreeType keeps it, the face its owner', function (): void {
+    $font = new TinyFont();
+    $square = $font->simple(600, [[[0, 0, true], [0, 700, true], [500, 700, true], [500, 0, true]]]);
+    $triangle = $font->simple(600, [[[10, 10, true], [20, 30, true], [30, 10, true]]]);
+    $face = $this->driver->face(new FontSource($font->write("{$this->directory}/face.ttf")));
+
+    $first = $face->outline($square);
+    $read = [pointAt($first, 1, 1000), pointAt($first, 3, 1000)];
+    $next = $face->outline($triangle);
+
+    expect($read)->toBe([[0.0, 700.0, 'on'], [500.0, 0.0, 'on']])
+        ->and([$next->points, pointAt($next, 1, 1000), endAt($next, 0)])->toBe([3, [20.0, 30.0, 'on'], 2])
+        ->and([$first->owner, $next->owner])->toBe([$face, $face]);
+})->skip(! function_exists('posi_mem_read'), 'needs ext-posi to read an outline\'s memory');
+
+it('refuses a glyph FreeType cannot load', function (): void {
+    $face = $this->driver->face(new FontSource((new TinyFont())->write("{$this->directory}/face.ttf")));
+
+    expect(fn () => $face->outline(5))->toThrow(TypographyException::class, 'cannot load glyph 5');
+});
+
+it('lends a bitmap face\'s pixels at its strike, a byte each with the font\'s own values, and no outline', function (): void {
+    $path = TinyFont::strike("{$this->directory}/strike.ttf", 8, [
+        '#.......',
+        '........',
+        '........',
+        '...##...',
+        '........',
+        '........',
+        '........',
+        '.......#',
+    ]);
+    $face = $this->driver->face(new FontSource($path));
+    $mask = $face->mask(1, 8.0);
+
+    expect([$face->outlines(), $face->sizes(), $face->outline(1)])->toBe([false, [8.0], null])
+        ->and([$mask->width, $mask->height, $mask->stride, $mask->left, $mask->top, $mask->depth, $mask->full])
+        ->toBe([8, 8, 8, 0, -8, MaskDepth::ONE_BYTE, 1])
+        ->and($mask->owner)->toBe($face)
+        ->and([byteAt($mask->address), byteAt($mask->address + 1), byteAt($mask->address + 3 * 8 + 3), byteAt($mask->address + 7 * 8 + 7)])
+        ->toBe([1, 0, 1, 1])
+        ->and($face->mask(0, 8.0))->toBeNull();
+})->skip(! function_exists('posi_mem_read'), 'needs ext-posi to read a mask\'s memory');
+
+it('refuses a mask at a size the face does not have, and of a face that scales', function (): void {
+    $strike = $this->driver->face(new FontSource(TinyFont::strike("{$this->directory}/strike.ttf", 8, ['#'])));
+    $scales = $this->driver->face(new FontSource((new TinyFont())->write("{$this->directory}/face.ttf")));
+
+    expect(fn () => $strike->mask(1, 9.0))->toThrow(TypographyException::class, 'has the sizes 8, not 9')
+        ->and(fn () => $scales->mask(0, 8.0))->toThrow(TypographyException::class, 'it has no pixel sizes');
 });
 
 it('opens a face of a collection by its index', function (): void {
@@ -92,15 +138,16 @@ it('opens a face of a collection by its index', function (): void {
         ->and($this->driver->face(new FontSource($path, 0))->metrics(1000)->ascent)->toEqual(800.0);
 });
 
-it('keeps one face a source until release(), after which the face refuses to be read', function (): void {
+it('answers one face a source while something holds it, and opens it again once nothing does', function (): void {
     $source = new FontSource((new TinyFont())->write("{$this->directory}/face.ttf"));
     $face = $this->driver->face($source);
-    $same = $this->driver->face(new FontSource($source->path));
 
-    $this->driver->release();
+    expect($this->driver->face(new FontSource($source->path)))->toBe($face);
 
-    expect($same)->toBe($face)
-        ->and(fn () => $face->unitsPerEm())->toThrow(TypographyException::class, 'was released')
+    $held = WeakReference::create($face);
+    unset($face);
+
+    expect($held->get())->toBeNull()
         ->and($this->driver->face($source)->unitsPerEm())->toBe(1000);
 });
 
