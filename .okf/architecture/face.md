@@ -5,7 +5,7 @@ description: FreeTypeFontFaceDriver and FreeTypeFontFace, Typography's freetype 
 resource: src/FreeTypeFontFaceDriver.php
 tags: [freetype, typography, fonts]
 status: draft
-generated: { by: claude-opus/5.5, at: 2026-12-04T00:00:00-05:00 }
+generated: { by: claude-opus/5.5, at: 2026-12-05T16:00:00-05:00 }
 sources:
   - id: driver
     resource: src/FreeTypeFontFaceDriver.php
@@ -31,7 +31,7 @@ Size, in `size()` at open: a face with `FT_FACE_FLAG_SCALABLE` gets `FT_Set_Pixe
 
 # Face
 
-`unitsPerEm()`, `glyphCount()`: the record's `units_per_EM`, `num_glyphs`. `metrics($size)`: `ascender`, `-descender`, `height - ascender + descender`, each × size / em. `outlines()`: `FT_FACE_FLAG_SCALABLE`. `sizes()`: `[]` when it scales, else each of `available_sizes`' `y_ppem / 64`.[^face]
+`unitsPerEm()`: `head`'s `Units_Per_EM`, read with `FT_Get_Sfnt_Table(FT_SFNT_HEAD)`, for every face; no `head` → "FreeType holds no head table for it". `glyphCount()`: the record's `num_glyphs`. `metrics($size)`: `ascender`, `-descender`, `height - ascender + descender`, each × size / em. For a face that does not scale FreeType sets no `units_per_EM` and no face ascender (`sfobjs.c`, `sfnt_load_face`, only for a scalable face or one with `sbix`), so its metrics are its strike's: the strike whose `y_ppem / 64` is the size, none → "has the sizes …, not …", selected with `FT_Select_Size`, then `size->metrics`' `ascender`, `-descender` and `height - ascender + descender`, each / 64. FreeType reads a strike's from `EBLC`'s horizontal line metrics, its height the ascender less the descender (`ttsbit.c`, `tt_face_load_strike_metrics`). `outlines()`: `FT_FACE_FLAG_SCALABLE`. `sizes()`: `[]` when it scales, else each of `available_sizes`' `y_ppem / 64`.[^face]
 
 `outline($glyph)`: `null` without outlines. Else `FT_Load_Glyph(FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP)` and an `OutlineMemory` over `glyph->outline`: `n_points`, `n_contours`; `points` with a step of two `FT_Pos` and a coordinate of one, a C long, `PHP_INT_SIZE` on Linux and macOS; `tags` through 3, `FT_CURVE_TAG_ON` / `_CONIC` / `_CUBIC`; `contours` two bytes an end; unit `units_per_EM × 64`; `EVEN_ODD` when `flags` has `FT_OUTLINE_EVEN_ODD_FILL`, else `NON_ZERO`; the face as owner. A load error throws.[^face]
 

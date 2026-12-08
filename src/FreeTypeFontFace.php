@@ -17,10 +17,11 @@ use Surface\NutsAndBolts\OutlineMemory;
 
 /**
  * A face FreeType opened, in a library of its own: what FreeType reads from the file, as FreeType reads it. Metrics
- * are the face's ascender, descender and height. A face with outlines is sized at its units per em in pixels, so an
- * outline loaded unhinted lies in 26.6 font units, unrounded at any coordinates; a face with fixed sizes gives each
- * glyph's pixels at one of its strikes, converted to a byte a pixel. What it lends lies where FreeType keeps it, in the
- * glyph slot or the converted bitmap, until the face is next asked for a glyph. Closed when nothing holds it.
+ * are the face's ascender, descender and height, and for a face with fixed sizes its strike's. A face with outlines
+ * is sized at its units per em in pixels, so an outline loaded unhinted lies in 26.6 font units, unrounded at any
+ * coordinates; a face with fixed sizes gives each glyph's pixels at one of its strikes, converted to a byte a pixel.
+ * What it lends lies where FreeType keeps it, in the glyph slot or the converted bitmap, until the face is next asked
+ * for a glyph. Closed when nothing holds it.
  */
 final class FreeTypeFontFace implements FontFace
 {
@@ -38,9 +39,16 @@ final class FreeTypeFontFace implements FontFace
         return $this->source;
     }
 
+    /**
+     * head's units per em, for every face. FreeType sets units_per_EM only for a face it scales (sfobjs.c,
+     * sfnt_load_face), and keeps head's for every face it reads, answered by FT_Get_Sfnt_Table.
+     *
+     * @throws TypographyException When the face has no head table.
+     */
     public function unitsPerEm(): int
     {
-        return $this->face->units_per_EM;
+        return FT_Get_Sfnt_Table($this->face, FT_SFNT_HEAD)?->Units_Per_EM
+            ?? throw new TypographyException("Cannot read {$this->source->key()}: FreeType holds no head table for it.");
     }
 
     public function glyphCount(): int
@@ -48,8 +56,25 @@ final class FreeTypeFontFace implements FontFace
         return $this->face->num_glyphs;
     }
 
+    /**
+     * A face with outlines: its ascender, descender and line gap scaled to the size. A face with fixed sizes: those of
+     * its strike whose y_ppem is the size, as FreeType sizes it, from the strike's own line metrics; FreeType sets no
+     * units per em and no face ascender for a face it does not scale (sfobjs.c, sfnt_load_face).
+     *
+     * @throws TypographyException When the face has fixed sizes and not the size, or FreeType cannot select it.
+     */
     public function metrics(float $size): FaceMetrics
     {
+        if (! $this->outlines()) {
+            $this->select($size);
+            $strike = $this->face->size->metrics;
+
+            return new FaceMetrics(
+                $strike->ascender / 64,
+                -$strike->descender / 64,
+                ($strike->height - $strike->ascender + $strike->descender) / 64,
+            );
+        }
         $scale = $size / $this->face->units_per_EM;
 
         // height is FreeType's baseline-to-baseline distance: ascender - descender + line gap
@@ -117,17 +142,11 @@ final class FreeTypeFontFace implements FontFace
      */
     public function mask(int $glyph, float $size): ?GlyphMask
     {
-        $strike = array_search($size, $this->sizes(), true);
-        if ($strike === false) {
-            throw new TypographyException($this->outlines()
-                ? "The face {$this->source->key()} scales its outlines; it has no pixel sizes."
-                : "The face {$this->source->key()} has the sizes ".implode(', ', $this->sizes()).", not {$size}.");
+        if ($this->outlines()) {
+            throw new TypographyException("The face {$this->source->key()} scales its outlines; it has no pixel sizes.");
         }
         $this->lend();
-        $error = FT_Select_Size($this->face, $strike);
-        if ($error !== 0) {
-            throw new TypographyException("FreeType cannot select the size {$size} of {$this->source->key()}: error {$error}.");
-        }
+        $this->select($size);
         $slot = $this->load($glyph, FT_LOAD_DEFAULT);
         if ($slot->bitmap->width === 0 || $slot->bitmap->rows === 0) {
             return null;
@@ -151,6 +170,23 @@ final class FreeTypeFontFace implements FontFace
     {
         $this->lend();
         FT_Done_FreeType($this->library);
+    }
+
+    /**
+     * Sizes the face at its strike whose y_ppem is the size.
+     *
+     * @throws TypographyException When the size is not one of sizes(), or FreeType cannot select it.
+     */
+    private function select(float $size): void
+    {
+        $strike = array_search($size, $this->sizes(), true);
+        if ($strike === false) {
+            throw new TypographyException("The face {$this->source->key()} has the sizes ".implode(', ', $this->sizes()).", not {$size}.");
+        }
+        $error = FT_Select_Size($this->face, $strike);
+        if ($error !== 0) {
+            throw new TypographyException("FreeType cannot select the size {$size} of {$this->source->key()}: error {$error}.");
+        }
     }
 
     /** The bitmap lent by the last mask(), given back to FreeType: the face is asked for another glyph. */

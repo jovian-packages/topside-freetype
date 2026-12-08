@@ -253,11 +253,12 @@ final class TinyFont
     /**
      * A font of bitmaps only: 1000 units an em, no outlines, glyph 1 mapped from 'A' and drawn in one strike of $ppem
      * pixels to the em, 1 bit a pixel, in EBLC and EBDT image format 1. Each row is up to 8 pixels, '#' on and '.'
-     * off; the glyph's top row sits as many pixels above the baseline as there are rows.
+     * off; the glyph's top row sits as many pixels above the baseline as there are rows. The strike's line runs
+     * $descent pixels below the baseline and the rest of the rows above it.
      *
      * @param  list<string>  $rows
      */
-    public static function strike(string $path, int $ppem, array $rows): string
+    public static function strike(string $path, int $ppem, array $rows, int $descent = 0): string
     {
         $height = count($rows);
         $width = max(array_map('strlen', $rows));
@@ -265,7 +266,7 @@ final class TinyFont
         foreach ($rows as $row) {
             $image .= chr(bindec(str_pad(strtr($row, '#.', '10'), 8, '0')));
         }
-        $line = pack('c10x2', $height, 0, $width, 1, 0, 0, 0, 0, $width, 0);
+        $line = pack('c10x2', $height - $descent, -$descent, $width, 1, 0, 0, 0, 0, $width, 0);
         $size = pack('N4', 56, 24, 1, 0).$line.$line.pack('n2C3c', 1, 1, $ppem, $ppem, 1, 1);
         $tables = [
             'head' => pack('N4n2', 0x00010000, 0, 0, 0x5F0F3CF5, 0, 1000).str_repeat("\0", 16).pack('n9', 0, 0, 1000, 1000, 0, 8, 2, 1, 0),

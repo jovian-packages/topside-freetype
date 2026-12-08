@@ -111,7 +111,7 @@ it('lends a bitmap face\'s pixels at its strike, a byte each with the font\'s ow
     $face = $this->driver->face(new FontSource($path));
     $mask = $face->mask(1, 8.0);
 
-    expect([$face->outlines(), $face->sizes(), $face->outline(1)])->toBe([false, [8.0], null])
+    expect([$face->outlines(), $face->sizes(), $face->outline(1), $face->unitsPerEm()])->toBe([false, [8.0], null, 1000])
         ->and([$mask->width, $mask->height, $mask->stride, $mask->left, $mask->top, $mask->depth, $mask->full])
         ->toBe([8, 8, 8, 0, -8, MaskDepth::ONE_BYTE, 1])
         ->and($mask->owner)->toBe($face)
@@ -119,6 +119,14 @@ it('lends a bitmap face\'s pixels at its strike, a byte each with the font\'s ow
         ->toBe([1, 0, 1, 1])
         ->and($face->mask(0, 8.0))->toBeNull();
 })->skip(! function_exists('posi_mem_read'), 'needs ext-posi to read a mask\'s memory');
+
+it('answers a bitmap face\'s line metrics as its strike\'s, which FreeType reads from EBLC', function (): void {
+    $face = $this->driver->face(new FontSource(TinyFont::strike("{$this->directory}/strike.ttf", 8, array_fill(0, 8, '#'), descent: 2)));
+    $metrics = $face->metrics(8.0);
+
+    expect([$metrics->ascent, $metrics->descent, $metrics->lineGap])->toBe([6.0, 2.0, 0.0])
+        ->and(fn () => $face->metrics(9.0))->toThrow(TypographyException::class, 'has the sizes 8, not 9');
+});
 
 it('refuses a mask at a size the face does not have, and of a face that scales', function (): void {
     $strike = $this->driver->face(new FontSource(TinyFont::strike("{$this->directory}/strike.ttf", 8, ['#'])));

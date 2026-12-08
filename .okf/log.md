@@ -1,5 +1,11 @@
 # Log
 
+## 2026-12-05
+
+* **`unitsPerEm()` is `head`'s for every face.** FreeType's `units_per_EM` is 0 for a face it does not scale, so a bitmap face answered 0. It now reads `head`'s `Units_Per_EM` through `FT_Get_Sfnt_Table`, which FreeType keeps for every face it reads; the strike test asks for it. 27 passed on Homebrew PHP 8.4 NTS and ZTS, FreeType 2.15.0; with the record's field the test fails at 0. [face](architecture/face.md)
+
+* **A bitmap face's metrics are its strike's.** FreeType sets no `units_per_EM` and no face ascender for a face it does not scale, so `metrics()` divided by zero for every bitmap face. It now selects the strike of the size asked for, refusing a size the face lacks as `mask()` does, and answers `size->metrics`' ascender, descender and line gap, which FreeType reads from `EBLC`. `TinyFont::strike()` takes the line's descent. 27 passed on Homebrew PHP 8.4 NTS and ZTS, FreeType 2.15.0; with the old `metrics()` the new test fails on the division. [face](architecture/face.md)
+
 ## 2026-12-04
 
 * **The face over memory**, to topside's typography contracts. `outline()` answers an `OutlineMemory` over the glyph slot's `FT_Outline`, loaded unhinted at `units_per_EM` pixels, so its unit is `units_per_EM × 64`; no closure, no `Path`. `mask()` answers a bitmap face's pixels at one of its strikes, by address over `FT_Bitmap_Convert`'s copy, with `num_grays - 1` as full coverage; `sizes()` and `outlines()` are new. Both are lent until the face's next glyph. `glyph()` and `advance()` are gone: a run's glyphs and advances are the shaper's. [face](architecture/face.md)
